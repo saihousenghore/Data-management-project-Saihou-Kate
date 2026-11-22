@@ -55,7 +55,6 @@ Unemployment_rate <- read.csv(
 
 ## Initial dataset inspection
 ```{r}
-```{r}
 # storing unedited datasets in list
 datasets <- list(
   "Total credit to non-financial sector" = credit,
