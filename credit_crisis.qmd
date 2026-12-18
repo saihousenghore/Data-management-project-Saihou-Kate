@@ -231,7 +231,7 @@ credit_annual <- credit_annual |>
     "Korea"         = "Korea, Rep.",
     "Russia"        = "Russian Federation",
     "Hong Kong SAR" = "Hong Kong SAR, China",
-    "Turkey"        = "Turkiye",
+    "Türkiye"        = "Turkiye",
     "Slovakia"      = "Slovak Republic"
   ))
 
@@ -240,7 +240,7 @@ credit_HH_annual <- credit_HH_annual |>
     "Korea"         = "Korea, Rep.",
     "Russia"        = "Russian Federation",
     "Hong Kong SAR" = "Hong Kong SAR, China",
-    "Turkey"        = "Turkiye",
+    "Türkiye"        = "Turkiye",
     "Slovakia"      = "Slovak Republic"
   ))
 ```
