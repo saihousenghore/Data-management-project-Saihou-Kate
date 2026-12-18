@@ -1,12 +1,25 @@
-
 ---
-title: "Credit Expansion and the subprime crises"
+title: "Credit Expansion and the Subprime Crisis"
 author: "Saihou Senghore - Kate van Keulen"
 format: html
+df-print: kable
 ---
 
+GitHub repository:<https://github.com/saihousenghore/Data-management-project-Saihou-Kate>
+
+The 2007-2009 global financial crisis was the most severe economic disruption since the Great Depression, yet its consequences were far from uniform across countries. Some economies suffered deep contractions and took a few years to regain their pre-crisis output levels, while others experienced comparatively mild downturns and recovered a lot quicker. This divergence is not easily explained by the magnitude of the initial financial shock alone, nor by the scale of the policy response deployed. What determined which economies absorbed the shock and which were overwhelmed by it? In this study we propose that a major determinant of crisis severity (which we measured by the depth of the contraction, the time taken to regain pre-crisis output, post-crisis growth and unemployment, the difference between the forecasted and actual GDP after the crises) is the scale of private-sector credit expansion in the years preceding the crisis. Therefore, we address the following research question: did the pace of pre-crisis private-sector credit expansion, measured before 2007, determine the severity of the subsequent economic contraction across countries? The central hypothesis is that rapid credit growth, particularly in household and non-financial corporate borrowing, increased financial vulnerabilities and amplified the economic consequences of the crisis. The empirical foundations for this inquiry are well established. Jorda, Schularick and Taylor (2016), using disaggregated bank credit data for advanced economies since 1870, show that credit-intensive expansions centered on mortgage lending are typically followed by deeper recessions and slower recoveries. Mian and Sufi (2018) document a strong correlation between the pre-crisis increase in household debt-to-GDP and the subsequent rise in unemployment, both across US states and across countries. Chen, Mrkaic and Nabar (2019) find that economies with faster pre-crisis credit growth suffered larger output losses relative to pre-crisis trends a decade after the shock. Building on this literature, we construct a longitudinal country-level dataset combining BIS credit statistics with World Bank indicators, measuring severity through the depth of the contraction, the time taken to regain pre-crisis output, post-crisis growth and unemployment, the difference between the forecasted and actual GDP after the crises and a composite severity index.
+
+## Data sources
+
+This project combines data from two international institutions: the Bank for International Settlements (BIS) and the World Bank's World Development Indicators (WDI). Together, these sources provide information on private-sector credit and broader macroeconomic conditions across countries. The main variables of interest come from the BIS Total Credit statistics database. We use two datasets: total credit to the non-financial sector and total credit to households, both expressed as a percentage of GDP. The data are originally reported quarterly and capture different forms of private-sector borrowing. In particular, household credit is relevant for examining the build-up of financial vulnerabilities before the 2007-2009 global financial crisis. To account for differences in economic conditions, we include five indicators from the World Bank's WDI: GDP in constant 2015 US dollars, GDP growth, the Consumer Price Index (CPI) and unemployment. These variables capture economic output, annual economic performance, price developments and labour market conditions. Additionally, trade openness, is included as a percentage of GDP to account for differences in countries' integration into international trade.
+
+**Links to the data sources**
+
+World Bank - WDI <https://databank.worldbank.org/source/world-development-indicators>
+
+Bank for International Settlements BIS <https://data.bis.org/topics/TOTAL_CREDIT>
+
 ```{r}
-#| echo: false
 
 # packages, preamble
 here::i_am("Data-management-project-Saihou-kate.Rproj")
@@ -16,6 +29,9 @@ library(tidyr)
 library(ggplot2)
 library(purrr)
 library(knitr)
+library(sandwich)
+library(lmtest)
+library(lubridate)
 ```
 
 ```{r}
@@ -54,6 +70,7 @@ Unemployment_rate <- read.csv(
 ```
 
 ## Initial dataset inspection
+
 ```{r}
 # storing unedited datasets in list
 datasets <- list(
@@ -85,16 +102,18 @@ dataset_summary <- purrr::map_dfr(names(datasets), function(name) {
 # display table
 knitr::kable(
   dataset_summary,
-  caption = "Initial Dataset Statistics",
+  caption = "Initial Dataset Inspection",
   align = "lrrrrrr"
 )
 ```
 
+Before merging, the project consists of seven separate datasets. The two BIS datasets have dimensions `r nrow(credit)` × `r ncol(credit)` and `r nrow(credit_HH)` × `r ncol(credit_HH)` respectively; the five macroeconomic datasets have `r nrow(gdp)` rows and `r ncol(gdp)` columns each. The original files are organised in wide format, with countries represented in rows and individual years or quarters in columns.
+
+An initial inspection reveals substantial missing data across the sources. The BIS datasets contain `r format(dataset_summary$Missing[1], big.mark = ",")` missing values for total credit and `r format(dataset_summary$Missing[2], big.mark = ",")` for household credit. Among the macroeconomic indicators, missing values range from `r format(min(dataset_summary$Missing[3:7]), big.mark = ",")` to `r format(max(dataset_summary$Missing[3:7]), big.mark = ",")`. These gaps reflect differences in historical data availability across countries.
 
 ## Transform GDP data
 
 ```{r}
-#| echo: false
 
 gdp_long <- gdp |>
   pivot_longer(
@@ -132,7 +151,7 @@ gdp_Growth_long <- GDP_Growth |>
 ## Transform Trade Openness data
 
 ```{r}
-Trade_Openness_long <- gdp |>
+Trade_Openness_long <- Trade_Openness |>
   pivot_longer(
     cols = starts_with("X"),
     names_to = "Year",
@@ -166,6 +185,7 @@ credit_HH_long <- credit_HH |>
 ```
 
 ## Transform Unemployment data
+
 ```{r}
 Unemployment_long <- Unemployment_rate |>
   pivot_longer(
@@ -176,10 +196,9 @@ Unemployment_long <- Unemployment_rate |>
   mutate(Year = sub("^X", "", Year))
 ```
 
-## selecting last-quarter entries for (household) credit data from BIS dataset
-```{r}
-library(lubridate)
+## Selecting last-quarter entries for (household) credit data from the BIS dataset
 
+```{r}
 credit_annual <- credit_long %>% 
   mutate(Date = as.Date(Year, format = "%Y.%m.%d")) %>% 
   filter(quarter(Date) == 4) %>% 
@@ -194,8 +213,8 @@ credit_HH_annual <- credit_HH_long %>%
 
 ```
 
-
 ## Rename country column
+
 ```{r}
 credit_annual<-credit_annual |> 
   rename(Country.Name= Borrowers..country)
@@ -204,8 +223,30 @@ credit_HH_annual<-credit_HH_annual |>
   rename(Country.Name= Borrowers..country)
 ```
 
+## Renaming countries to fit the World Bank convention
 
-## convert Years into integers
+```{r}
+credit_annual <- credit_annual |>
+  mutate(Country.Name = recode(Country.Name,
+    "Korea"         = "Korea, Rep.",
+    "Russia"        = "Russian Federation",
+    "Hong Kong SAR" = "Hong Kong SAR, China",
+    "Türkiye"        = "Turkiye",
+    "Slovakia"      = "Slovak Republic"
+  ))
+
+credit_HH_annual <- credit_HH_annual |>
+  mutate(Country.Name = recode(Country.Name,
+    "Korea"         = "Korea, Rep.",
+    "Russia"        = "Russian Federation",
+    "Hong Kong SAR" = "Hong Kong SAR, China",
+    "Türkiye"       = "Turkiye",
+    "Slovakia"      = "Slovak Republic"
+  ))
+```
+
+## Convert years to integers
+
 ```{r}
 gdp_long <- gdp_long |>
   mutate(Year = as.integer(Year))
@@ -222,8 +263,6 @@ Unemployment_long <- Unemployment_long |>
 CPI_long <- CPI_long |>
   mutate(Year = as.integer(Year))
 ```
-
-
 
 ## Merge GDP and credit data
 
@@ -253,21 +292,89 @@ Merged_data <- credit_annual |>
     by = c("Country.Name", "Year")
   )
 ```
-
-##  merged dataset Inspection
-
+## removing euro area as a country
 ```{r}
-nrow(Merged_data)
-str(Merged_data)
-summary(Merged_data)
-colSums(is.na(Merged_data))
-sum(is.na(gdp_long$GDP))
-
-n_distinct(Merged_data$Country.Name)
+Merged_data <- Merged_data |>
+  filter(Country.Name != "Euro area")
 ```
 
+The merged dataset contains the following variables:
 
-### test correlation 
+- **`Country.Name`**: country name, harmonised to the World Bank naming convention. Together with `Year`, it identifies each observation.
+- **`Year`**: calendar year of the observation. For the BIS credit series, it corresponds to the fourth-quarter value of that year.
+- **`debt_GDP_ratio`**: total credit to the non-financial sector (households and non-financial corporations), as a percentage of GDP. It measures the overall private-sector debt burden relative to the size the economy.
+- **`debt_GDP_ratio_HH`**: total credit to households, as a percentage of GDP. This is our main explanatory variable, since household borrowing, largely mortgage debt, is central to the build-up of vulnerabilities before 2008.
+- **`GDP`**: gross domestic product in constant 2015 US dollars. Using constant prices removes the effect of inflation, so changes reflect real output.
+- **`GDP_Growth`**: annual percentage growth of real GDP. This is our main outcome variable, used to measure the severity of the crisis and the strength of the recovery.
+- **`CPI`**: consumer price index (2010 = 100), measuring the general price level. It is used as a control for macroeconomic conditions before the crisis.
+- **`Trade_Openness`**: exports plus imports of goods and services, as a percentage of GDP. It controls for how exposed each economy is to international trade shocks.
+
+**`Unemployment_rate`**: unemployed people as a percentage of the total labour force (modeled ILO estimate). It captures labour market conditions and it can also reflect the severity.of the crisis.
+
+## Merged dataset inspection
+
+```{r}
+# variables to summarise, with readable labels
+vars <- c(
+  "Total credit (% of GDP)"     = "debt_GDP_ratio",
+  "Household credit (% of GDP)" = "debt_GDP_ratio_HH",
+  "GDP (constant 2015 US$, bn)" = "GDP",
+  "GDP growth (%)"              = "GDP_Growth",
+  "Trade openness (% of GDP)"   = "Trade_Openness",
+  "Unemployment rate (%)"       = "Unemployment_rate",
+  "CPI (2010 = 100)"            = "CPI"
+)
+
+# keeping observations from 1990 onwards
+summary_data <- Merged_data |>
+  filter(Year >= 1990)
+
+# creating summary statistics table
+merged_summary <- purrr::map_dfr(names(vars), function(label) {
+
+  x <- as.numeric(summary_data[[vars[[label]]]])
+
+  # express GDP in billions so the numbers stay readable
+  if (vars[[label]] == "GDP") x <- x / 1e9
+
+  tibble(
+    Variable = label,
+    N = sum(!is.na(x)),
+    Missing = sum(is.na(x)),
+    Mean = mean(x, na.rm = TRUE),
+    SD = sd(x, na.rm = TRUE),
+    Min = min(x, na.rm = TRUE),
+    Median = median(x, na.rm = TRUE),
+    Max = max(x, na.rm = TRUE)
+  )
+})
+
+# display table
+knitr::kable(
+  merged_summary,
+  caption = paste0(
+    "Merged Dataset Summary Statistics (",
+    nrow(summary_data), " observations, ",
+    n_distinct(summary_data$Country.Name), " countries, ",
+    min(summary_data$Year), "–", max(summary_data$Year), ")"
+  ),
+  digits = 2,
+  align = "lrrrrrrr",
+  format.args = list(big.mark = ",", scientific = FALSE)
+)
+```
+
+## Data joining and cleaning
+
+To combine the datasets, all files are first reshaped into long format, with years held in rows rather than columns, creating a common country-year structure.
+
+The BIS credit series are quarterly, so they were collapsed to annual frequency by retaining the fourth quarter to represent the year. An average of the four quarters was not used because the series is a stock: each quarter already reports the outstanding level of credit rather than a flow to be averaged. The fourth-quarter value was chosen because the remaining data, taken from the World Bank, is reported annually.
+
+The BIS country column was renamed to match the World Bank convention (`Country.Name`), and BIS country names that differ from the World Bank spelling (e.g. "Korea" to "Korea, Rep.") were recoded so that no country is lost in the merge. Year variables were converted to integers in all tables. An inner join was then applied across all seven tables using country and year as identifiers, so that only country-year combinations present in every dataset are retained.
+
+The resulting dataset contains `r format(nrow(Merged_data), big.mark = ",")` observations, covering `r n_distinct(Merged_data$Country.Name)` countries and `r ncol(Merged_data)` variables: country, year, total credit-to-GDP ratio, household credit-to-GDP ratio, GDP, GDP growth, trade openness, unemployment and CPI. The available period ranges from `r min(Merged_data$Year)` to `r max(Merged_data$Year)`. Some missing observations remain after merging, particularly for total credit (`r format(sum(is.na(Merged_data$debt_GDP_ratio)), big.mark = ",")`), household credit (`r format(sum(is.na(Merged_data$debt_GDP_ratio_HH)), big.mark = ",")`) and unemployment (`r format(sum(is.na(Merged_data$Unemployment_rate)), big.mark = ",")`). Inner joins remove unmatched country-year combinations but do not automatically eliminate missing values within individual variables.
+
+## Test correlation
 
 ```{r}
 Merged_data |>
@@ -290,7 +397,6 @@ Merged_data |>
 
 ```
 
-
 ```{r}
 Cor_table<-Merged_data |> 
   filter(Year %in% 2000:2015) |>
@@ -301,13 +407,16 @@ Cor_table
 
 ```
 
-## household debt correlation to gdp growth
+As an initial exploration, we calculate annual cross-country correlations between GDP growth and the two credit indicators for 2000-2015. The results show predominantly negative relationships during the years surrounding the crisis. For instance, the correlation between GDP growth and total credit-to-GDP reached `r round(with(subset(Merged_data, Year == 2008), cor(GDP_Growth, debt_GDP_ratio, use = "complete.obs")), 2)` in 2008. These findings provide an initial indication of a relationship between indebtedness and economic performance. However, further analysis is needed to determine whether credit expansion before 2007 was actually predictive of the severity of the crisis across countries.
+
+## Household debt correlation with GDP growth
+
 ```{r}
 Cor_table<-Merged_data |> 
   filter(Year %in% 2000:2015) |>
   group_by(Year) |> 
   summarise(correlation_HH = cor(GDP_Growth,debt_GDP_ratio_HH, use = "complete.obs"),
-            correlation_non_private_sec = cor(GDP_Growth,debt_GDP_ratio, use = "complete.obs"))
+            correlation_non_fin_sec = cor(GDP_Growth,debt_GDP_ratio, use = "complete.obs"))
 
 Cor_table
 
@@ -315,7 +424,9 @@ Cor_table
 
 
 
-### Correlation graph
+
+## Correlation graph
+
 ```{r}
 Merged_data |> 
   filter(Year == 2011) |> 
@@ -324,31 +435,31 @@ Merged_data |>
   geom_smooth(method = "lm", se = FALSE)
 
 Merged_data |> 
-  filter(Year == 2009) |> 
+  filter(Year == 2011) |> 
   ggplot(aes(x=GDP_Growth, y = debt_GDP_ratio_HH))+
   geom_point()+
   geom_smooth(method = "lm", se = FALSE)
 
 ```
 
+## Evolution of household debt from 2000 to 2015
 
-##  Evolution of household debt from 2000 to 2015
 ```{r}
 Merged_data |> 
-  filter(Year %in% 2000:2015, Country.Name %in% c("France","Germany","United States","Greece", "Italy", "Spain")) |> 
+  filter(Year %in% 2000:2015, Country.Name %in% c("France","Germany","United States","Greece", "Italy", "Spain", "Ireland")) |> 
   ggplot(aes(x=Year,y= debt_GDP_ratio_HH, colour = Country.Name))+
   geom_line()+
   scale_x_continuous(breaks = seq(2000,2015, by=2))
 ```
 
+## Evolution of GDP Growth before and after the crisis
 
-##  Evolution of GDP Growth before and after the crisis
 ```{r}
 
 Merged_data |> 
   filter(
     Year %in% 2000:2015,
-    Country.Name %in% c("France", "Germany", "Greece", "Italy", "Spain")
+    Country.Name %in% c("France", "Germany", "Greece", "Italy", "Spain", "Ireland")
   ) |> 
   mutate(period = factor(
     ifelse(Year <= 2007, "Before 2008", "After 2008"),
@@ -360,16 +471,18 @@ Merged_data |>
   facet_wrap(vars(period), ncol = 2, scales = "free_x")
 ```
 
-##  Evolution of Unemployment_rate from 2000 to 2015
+## Evolution of the unemployment rate from 2000 to 2015
+
 ```{r}
 Merged_data |> 
-  filter(Year %in% 2000:2015, Country.Name %in% c("France","Germany","United States","Greece", "Italy", "Spain")) |> 
+  filter(Year %in% 2000:2015, Country.Name %in% c("France","Germany","United States","Greece", "Italy", "Spain", "Ireland")) |> 
   ggplot(aes(x=Year,y= Unemployment_rate, colour = Country.Name))+
   geom_line()+
   scale_x_continuous(breaks = seq(2000,2015, by=2))
 ```
 
 ## Distribution of Household Debt as a percentage of GDP across Five-Year Periods in the United States
+
 ```{r}
 Merged_data |> 
   filter(Year %in% 2000:2019 ,Country.Name== "United States") |> 
@@ -389,5 +502,212 @@ Merged_data |>
   )
 ```
 
+## Preparing the regression dataset
+
+The dataset is restricted to the period 2004–2014 and observations are grouped by country. This allows us to construct a cross-country dataset in which each country contributes one observation to the regression.
+
+Three alternative measures of pre-crisis household credit are considered: the change in the household credit-to-GDP ratio between 2004 and 2006, its average level over the same period, and its change between 2004 and 2007.
+
+Macroeconomic control variables (CPI, trade openness and unemployment) are measured using their average values over 2004–2006. Two alternative measures of post-crisis economic performance are also constructed: GDP growth in 2012 and average GDP growth between 2010 and 2014.
+
+```{r}
+regression_data <- Merged_data |>
+  filter(Year %in% 2004:2014) |>
+  group_by(Country.Name) |>
+  summarise(
+
+    # Credit expansion: 2004-2006
+    credit_expansion_0406 =
+      debt_GDP_ratio_HH[Year == 2006][1] -
+      debt_GDP_ratio_HH[Year == 2004][1],
+
+    # Average household credit: 2004-2006
+    credit_precrisis = mean(
+      debt_GDP_ratio_HH[Year %in% 2004:2006],
+      na.rm = TRUE
+    ),
+
+    # Credit expansion: 2004-2007
+    credit_expansion_0407 =
+      debt_GDP_ratio_HH[Year == 2007][1] -
+      debt_GDP_ratio_HH[Year == 2004][1],
+
+    # Pre-crisis controls
+    CPI_precrisis = mean(
+      CPI[Year %in% 2004:2006],
+      na.rm = TRUE
+    ),
+
+    Trade_precrisis = mean(
+      Trade_Openness[Year %in% 2004:2006],
+      na.rm = TRUE
+    ),
+
+    Unemployment_precrisis = mean(
+      Unemployment_rate[Year %in% 2004:2006],
+      na.rm = TRUE
+    ),
+
+    # GDP growth in 2012
+    growth_2012 = GDP_Growth[Year == 2012][1],
+
+    # Average GDP growth: 2010-2014
+    growth_2010_2014 = mean(
+      GDP_Growth[Year %in% 2010:2014],
+      na.rm = TRUE
+    ),
+
+    .groups = "drop"
+  ) |>
+  mutate(
+    across(
+      where(is.numeric),
+      ~ replace(.x, is.nan(.x), NA)
+    )
+  )
+```
+
+## Model 1: Credit expansion between 2004 and 2006
+
+The first specification examines whether the expansion of household credit between 2004 and 2006 is associated with GDP growth in 2012. This measures the relationship between pre-crisis credit expansion and medium-term post-crisis economic performance.
+
+```{r}
+model1 <- lm(
+  growth_2012 ~ credit_expansion_0406 +
+    CPI_precrisis + Trade_precrisis +
+    Unemployment_precrisis,
+  data = regression_data
+)
+```
+
+## Model 2: Average pre-crisis household credit
+
+The second specification examines whether the average household credit-to-GDP ratio between 2004 and 2006 is associated with average GDP growth between 2010 and 2014. Unlike Model 1, which measures credit expansion, this specification captures the initial level of household indebtedness.
+
+```{r}
+model2 <- lm(
+  growth_2010_2014 ~ credit_precrisis +
+    CPI_precrisis + Trade_precrisis +
+    Unemployment_precrisis,
+  data = regression_data
+)
+```
+
+## Model 3: Extending the credit expansion period to 2007
+
+This specification extends the measurement of credit expansion to 2007. The objective is to assess whether the results are sensitive to the choice of the pre-crisis period. GDP growth in 2012 remains the dependent variable, allowing comparison with Model 1.
+
+```{r}
+model3 <- lm(
+  growth_2012 ~ credit_expansion_0407 +
+    CPI_precrisis + Trade_precrisis +
+    Unemployment_precrisis,
+  data = regression_data
+)
+```
+
+## Model 4: Average post-crisis GDP growth
+
+This specification uses average GDP growth between 2010 and 2014 instead of GDP growth in a single year. It examines whether the relationship between pre-crisis credit expansion and economic performance persists over a longer recovery period.
+
+```{r}
+model4 <- lm(
+  growth_2010_2014 ~ credit_expansion_0407 +
+    CPI_precrisis + Trade_precrisis +
+    Unemployment_precrisis,
+  data = regression_data
+)
+```
+
+## Estimation using heteroskedasticity-robust standard errors
+
+Heteroskedasticity-robust (HC1) stanaard errors are used in all models because the variance of the error terms may not be constant across countries. Under heteroskedasticity, the OLS coefficients remain unbiased, but the usual standard errors mmay be biased, which can overstate t-statistics and lead to false conclusions about statistical significance.
+
+```{r}
+models <- list(
+  model1 = model1,
+  model2 = model2,
+  model3 = model3,
+  model4 = model4
+)
+
+for (i in seq_along(models)) {
+  cat("\n", names(models)[i], "\n")
+  print(
+    coeftest(
+      models[[i]],
+      vcov = vcovHC(models[[i]], type = "HC1")
+    )
+  )
+}
+```
+
+## Comparing model fit
+
+Finally, the four specifications are compared using their number of observations, R-squared and adjusted R-squared (this is used to account for the number of obervations). This provides an overview of the explanatory power of each model and makes it possible to assess whether changes in the credit measure or the dependent variable affect the overall model fit.
+
+```{r}
+comparison <- data.frame(
+  Model = names(models),
+  Observations = sapply(models, nobs),
+  R_squared = sapply(
+    models, \(x) summary(x)$r.squared
+  ),
+  Adjusted_R2 = sapply(
+    models, \(x) summary(x)$adj.r.squared
+  )
+)
+
+print(comparison)
+```
 
 
+```{r}
+#| include: false
+
+library(lmtest)
+library(sandwich)
+
+# Robust (HC1) p-value as a number
+p_value <- function(model, variable) {
+  coeftest(model, vcov = vcovHC(model, type = "HC1"))[variable, 4]
+}
+
+# Prints "= 0.032" or "< 0.001"
+p <- function(model, variable) {
+  pv <- p_value(model, variable)
+  if (pv < 0.001) "< 0.001" else paste("=", sprintf("%.3f", pv))
+}
+
+# Prints the significance level in words
+sig <- function(model, variable) {
+  pv <- p_value(model, variable)
+  if (pv < 0.01) "statistically significant at the 1% level" else
+  if (pv < 0.05) "statistically significant at the 5% level" else
+  if (pv < 0.10) "statistically significant at the 10% level" else
+  "not statistically significant"
+}
+```
+
+## Comments on the regression results
+
+**Model 1:** Credit expansion between 2004 and 2006 is negatively and statistically significantly associated with GDP growth in 2012 (coefficient = `r sprintf("%.3f", coef(model1)["credit_expansion_0406"])`, p `r p(model1, "credit_expansion_0406")`). This suggests that countries experiencing stronger household credit expansion before the crisis tended to record lower GDP growth in 2012. CPI is also negative and `r sig(model1, "CPI_precrisis")`, while unemployment is `r sig(model1, "Unemployment_precrisis")`. Trade openness is `r sig(model1, "Trade_precrisis")`.
+
+**Model 2:** Average household credit over 2004-2006 has a negative coefficient (`r sprintf("%.4f", coef(model2)["credit_precrisis"])`), but it is `r sig(model2, "credit_precrisis")` (p `r p(model2, "credit_precrisis")`). This provides no clear evidence of a negative association between pre-crisis credit levels and average GDP growth over 2010–2014. CPI and unemployment are also not statistically significant. Trade openness is `r sig(model2, "Trade_precrisis")`.
+
+**Model 3:** The negative relationship between credit expansion and subsequent GDP growth remains statistically significant when the credit expansion period is extended to 2004–2007 (coefficient = `r sprintf("%.3f", coef(model3)["credit_expansion_0407"])`, p `r p(model3, "credit_expansion_0407")`). CPI is also negative and `r sig(model3, "CPI_precrisis")`, while unemployment is `r sig(model3, "Unemployment_precrisis")`. This supports the robustness of the negative association found in Model 1.
+
+**Model 4:** Credit expansion between 2004 and 2007 remains negatively associated with average GDP growth over 2010–2014 (coefficient = `r sprintf("%.3f", coef(model4)["credit_expansion_0407"])`, p `r p(model4, "credit_expansion_0407")`). CPI is also negative and `r sig(model4, "CPI_precrisis")`. However, trade openness is only `r sig(model4, "Trade_precrisis")` and unemployment is `r sig(model4, "Unemployment_precrisis")`.
+
+## Overall interpretation
+
+Across Models 1, 3 and 4, the coefficient on pre-crisis household credit is consistently negative and statistically significant (at the 10% level or better). This suggests that countries experiencing stronger household credit expansion before the financial crisis tended to perform less favourably in the subsequent recovery period. The result is robust to changes in the credit measurement period and the post-crisis growth outcome.
+
+However, these regressions identify associations rather than causal effects. Other omitted country characteristics may also explain differences in post-crisis economic performance, more rigorous methods will be used in the later stages of the project to better understand this relation and see if we can identify causality.
+## References
+
+Jordà, Ò., Schularick, M., & Taylor, A. M. (2016). The great mortgaging: housing finance, crises and business cycles. Economic policy, 31(85), 107-152.
+
+Mian, A., & Sufi, A. (2018). Finance and business cycles: The credit-driven household demand channel. Journal of economic perspectives, 32(3), 31-58.
+
+Chen, M. W., Mrkaic, M. M., & Nabar, M. M. S. (2019). The global economic recovery 10 years after the 2008 financial crisis. International Monetary Fund.
